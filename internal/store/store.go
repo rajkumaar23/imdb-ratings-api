@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -58,18 +59,56 @@ func (s *Store) RatingByIMDbID(ctx context.Context, id string) (Rating, error) {
 }
 
 // Search finds titles by normalized title, preferring an exact match and the
-// closest release year. Year 0 means "any".
+// closest release year. Year 0 means "any". When the exact match finds
+// nothing it falls back to a token-AND match (every query token must appear
+// somewhere in the title), which absorbs cinema-listing noise such as
+// duplicated words from quoted titles ('Brand New Brand New Day').
 func (s *Store) Search(ctx context.Context, query string, year int) ([]Rating, error) {
 	norm := normalize(query)
 	if norm == "" {
 		return nil, nil
 	}
+	if res, err := s.query(ctx, `b.norm = ?`, []any{norm}, year); err != nil || len(res) > 0 {
+		return res, err
+	}
+	// Token-AND fallback: single-character tokens (possessive remnants like
+	// the "s" in "disney's") carry no signal and cause absurd matches, so
+	// they are dropped — unless they are all we have.
+	seen := map[string]bool{}
+	var toks []string
+	for _, t := range strings.Fields(norm) {
+		if t != "" && !seen[t] {
+			seen[t] = true
+			toks = append(toks, t)
+		}
+	}
+	var sig []string
+	for _, t := range toks {
+		if len(t) > 1 {
+			sig = append(sig, t)
+		}
+	}
+	if len(sig) > 0 {
+		toks = sig
+	}
+	conds := make([]string, 0, len(toks))
+	args := make([]any, 0, len(toks))
+	for _, t := range toks {
+		conds = append(conds, `b.norm LIKE ?`)
+		args = append(args, "%"+t+"%")
+	}
+	return s.query(ctx, strings.Join(conds, " AND "), args, year)
+}
+
+// query runs one basics⋈ratings lookup with the given WHERE clause.
+func (s *Store) query(ctx context.Context, where string, args []any, year int) ([]Rating, error) {
+	args = append(args, year)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.imdb_id, b.title, b.year, COALESCE(r.rating, -1), COALESCE(r.votes, 0)
 		FROM basics b LEFT JOIN ratings r USING (imdb_id)
-		WHERE b.norm = ?
+		WHERE `+where+`
 		ORDER BY ABS(b.year - ?) , b.year DESC
-		LIMIT 5`, norm, year)
+		LIMIT 5`, args...)
 	if err != nil {
 		return nil, err
 	}

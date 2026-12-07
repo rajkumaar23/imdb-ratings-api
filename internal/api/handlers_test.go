@@ -15,12 +15,14 @@ func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
 	dir := t.TempDir()
 	ratings := writeFixture(t, dir, dataset.FileRatings, []string{
-		"tconst\trating\tvotes",
-		"tt17055444\t6.9\t1161",
+		"tconst	rating	votes",
+		"tt17055444	6.9	1161",
+		"tt22084616	8.0	327986",
 	})
 	basics := writeFixture(t, dir, dataset.FileBasics, []string{
-		"tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes",
-		"tt17055444\tmovie\tHershey\tHershey\t0\t2026\t\\N\t108",
+		"tconst	titleType	primaryTitle	originalTitle	isAdult	startYear	endYear	runtimeMinutes",
+		"tt17055444	movie	Hershey	Hershey	0	2026	\\N	108",
+		"tt22084616	movie	Spider-Man: Brand New Day	Spider-Man: Brand New Day	0	2026	\\N	130",
 	})
 	dbPath := dataset.DBPath(dir)
 	if err := dataset.Build(ratings, basics, dbPath, []string{"movie"}); err != nil {
@@ -81,6 +83,29 @@ func TestSearchExactTitle(t *testing.T) {
 	}
 	if len(body.Results) != 1 || body.Results[0]["imdbId"] != "tt17055444" {
 		t.Fatalf("unexpected results: %v", body.Results)
+	}
+}
+
+func TestSearchTokenFallback(t *testing.T) {
+	// Cinema listings mangle titles ("Spider-Man: "Brand New" Brand New
+	// Day"); the token-AND fallback must still find the real IMDb entry.
+	h := newTestServer(t)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", `/v1/search?q=Spider-Man%3A%20%22Brand%20New%22%20Brand%20New%20Day&y=2026`, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) == 0 || body.Results[0]["imdbId"] != "tt22084616" {
+		t.Fatalf("token-AND fallback failed: %v", body.Results)
+	}
+	if got := body.Results[0]["rating"].(float64); got != 8.0 {
+		t.Errorf("rating = %v, want 8.0", got)
 	}
 }
 
