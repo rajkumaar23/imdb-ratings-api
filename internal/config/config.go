@@ -40,7 +40,7 @@ func Default() Config {
 		IncludeTypes:    split(getEnv("INCLUDE_TYPES", "movie,tvMovie,tvSeries,tvMiniSeries,tvShort")),
 		CORSAllowOrigin: split(getEnv("CORS_ALLOW_ORIGIN", "https://www.cinemark.com")),
 		RateLimitRPS:    getEnvFloat("RATE_LIMIT_RPS", 10),
-		RateLimitBurst:  getEnvInt("RATE_LIMIT_BURST", 20),
+		RateLimitBurst:  getEnvInt("RATE_LIMIT_BURST", 60),
 		FetchTimeout:    getEnvDuration("FETCH_TIMEOUT", 15*time.Minute),
 	}
 }
