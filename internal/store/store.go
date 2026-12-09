@@ -101,13 +101,23 @@ func (s *Store) Search(ctx context.Context, query string, year int) ([]Rating, e
 }
 
 // query runs one basics⋈ratings lookup with the given WHERE clause.
+// year > 0: rank by release-year distance (nearest first). year == 0
+// (client doesn't know the year): rank by prominence instead — rating,
+// then votes. "Closest to year 0" would mean oldest-first, which surfaces
+// obscure same-name entries over the actual current film.
 func (s *Store) query(ctx context.Context, where string, args []any, year int) ([]Rating, error) {
-	args = append(args, year)
+	var orderBy string
+	if year > 0 {
+		orderBy = "ABS(b.year - ?), b.year DESC"
+		args = append(args, year)
+	} else {
+		orderBy = "COALESCE(r.rating, -1) DESC, COALESCE(r.votes, 0) DESC, b.year DESC"
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.imdb_id, b.title, b.year, COALESCE(r.rating, -1), COALESCE(r.votes, 0)
 		FROM basics b LEFT JOIN ratings r USING (imdb_id)
 		WHERE `+where+`
-		ORDER BY ABS(b.year - ?) , b.year DESC
+		ORDER BY `+orderBy+`
 		LIMIT 5`, args...)
 	if err != nil {
 		return nil, err
