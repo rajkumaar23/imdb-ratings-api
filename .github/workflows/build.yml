@@ -17,7 +17,7 @@ jobs:
           GH_TOK: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init -q --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOK}@github.com/${{ github.repository }}"
+          git remote add origin "https://x-access-token:${GH_TOK}@github.com/${{ github.repository }}.git"
           git fetch -q --depth=1 origin "${{ github.sha }}"
           git checkout -q FETCH_HEAD
       - uses: docker/setup-qemu-action@v3
@@ -27,13 +27,22 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
