@@ -43,7 +43,6 @@ curl -fsS 'localhost:8080/v1/search?q=The+Odyssey&y=2026'
 ### From source
 
 ```bash
-go test ./...
 go run ./cmd/server
 ```
 

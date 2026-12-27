@@ -60,16 +60,23 @@ func (s *Store) RatingByIMDbID(ctx context.Context, id string) (Rating, error) {
 
 // Search finds titles by normalized title, preferring an exact match and the
 // closest release year. Year 0 means "any". When the exact match finds
-// nothing it falls back to a token-AND match (every query token must appear
-// somewhere in the title), which absorbs cinema-listing noise such as
-// duplicated words from quoted titles ('Brand New Brand New Day').
+// nothing — or nothing within one year of the expected release year — it
+// falls back to a token-AND match (every query token must appear somewhere
+// in the title), which absorbs cinema-listing noise such as duplicated words
+// from quoted titles ('Brand New Brand New Day') and same-name title drift
+// ('Mayan' 2026 is listed as 'Mayan: Chapter 1' — the bare-name exact match
+// belongs to an unrelated 2024 film and must not short-circuit the search).
 func (s *Store) Search(ctx context.Context, query string, year int) ([]Rating, error) {
 	norm := normalize(query)
 	if norm == "" {
 		return nil, nil
 	}
-	if res, err := s.query(ctx, `b.norm = ?`, []any{norm}, year); err != nil || len(res) > 0 {
-		return res, err
+	exact, err := s.query(ctx, `b.norm = ?`, []any{norm}, year)
+	if err != nil {
+		return nil, err
+	}
+	if len(exact) > 0 && (year <= 0 || withinYear(exact, year)) {
+		return exact, nil
 	}
 	// Token-AND fallback: single-character tokens (possessive remnants like
 	// the "s" in "disney's") carry no signal and cause absurd matches, so
@@ -97,28 +104,57 @@ func (s *Store) Search(ctx context.Context, query string, year int) ([]Rating, e
 		conds = append(conds, `b.norm LIKE ?`)
 		args = append(args, "%"+t+"%")
 	}
-	return s.query(ctx, strings.Join(conds, " AND "), args, year)
+	fb, err := s.query(ctx, strings.Join(conds, " AND "), args, year)
+	if err != nil {
+		return nil, err
+	}
+	if len(fb) > 0 {
+		return fb, nil
+	}
+	// Nothing nearer in year exists: an out-of-window exact same-name match
+	// is still a better guess than returning nothing at all.
+	return exact, nil
+}
+
+// withinYear reports whether any candidate sits within one year of the
+// expected release year. IMDb's startYear can trail the theatrical release
+// by a year (festival premieres), so ±1 absorbs drift; anything further is
+// a different production that happens to share the name.
+func withinYear(rows []Rating, year int) bool {
+	for _, r := range rows {
+		d := r.Year - year
+		if d < 0 {
+			d = -d
+		}
+		if d <= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // query runs one basics⋈ratings lookup with the given WHERE clause.
-// year > 0: rank by release-year distance (nearest first). year == 0
-// (client doesn't know the year): rank by prominence instead — rating,
-// then votes. "Closest to year 0" would mean oldest-first, which surfaces
-// obscure same-name entries over the actual current film.
+// year > 0: rank by release-year distance (nearest first), votes as tie-break.
+// year == 0 (client doesn't know the year): rank by prominence — vote count,
+// then rating. Votes before rating matters: an obscure same-name title with a
+// handful of high-star votes ("Dada" 2024, 8.2/13) must not outrank the
+// widely-seen one (8.1/8,694) that the cinema is actually showing.
+// "Closest to year 0" would mean oldest-first, which surfaces obscure
+// same-name entries over the actual current film.
 func (s *Store) query(ctx context.Context, where string, args []any, year int) ([]Rating, error) {
 	var orderBy string
 	if year > 0 {
-		orderBy = "ABS(b.year - ?), b.year DESC"
+		orderBy = "ABS(b.year - ?), b.year DESC, COALESCE(r.votes, 0) DESC"
 		args = append(args, year)
 	} else {
-		orderBy = "COALESCE(r.rating, -1) DESC, COALESCE(r.votes, 0) DESC, b.year DESC"
+		orderBy = "COALESCE(r.votes, 0) DESC, COALESCE(r.rating, -1) DESC, b.year DESC"
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.imdb_id, b.title, b.year, COALESCE(r.rating, -1), COALESCE(r.votes, 0)
 		FROM basics b LEFT JOIN ratings r USING (imdb_id)
 		WHERE `+where+`
 		ORDER BY `+orderBy+`
-		LIMIT 5`, args...)
+		LIMIT 10`, args...)
 	if err != nil {
 		return nil, err
 	}
