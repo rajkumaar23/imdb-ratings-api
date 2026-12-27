@@ -19,6 +19,11 @@ func newTestServer(t *testing.T) http.Handler {
 		"tt17055444	6.9	1161",
 		"tt22084616	8.0	327986",
 		"tt33764258	8.3	613386",
+		"tt40919730	7.3	517",
+		"tt15310694	8.6	1052",
+		"tt36578708	3.9	262",
+		"tt18346530	8.2	13",
+		"tt25405130	8.1	8694",
 	})
 	basics := writeFixture(t, dir, dataset.FileBasics, []string{
 		"tconst	titleType	primaryTitle	originalTitle	isAdult	startYear	endYear	runtimeMinutes",
@@ -26,6 +31,11 @@ func newTestServer(t *testing.T) http.Handler {
 		"tt22084616	movie	Spider-Man: Brand New Day	Spider-Man: Brand New Day	0	2026	\\N	130",
 		"tt33764258	movie	The Odyssey	The Odyssey	0	2026	\\N	175",
 		"tt9999001	movie	The Odyssey	The Odyssey	0	\\N	\\N	90",
+		"tt40919730	movie	Mayan: Chapter 1	Mayan: Chapter 1	0	2026	\\N	120",
+		"tt15310694	movie	Mayan	Mayan	0	2024	\\N	110",
+		"tt36578708	movie	Dada	Dada	0	2026	\\N	105",
+		"tt18346530	movie	Dada	Dada	0	2024	\\N	98",
+		"tt25405130	movie	Dada	Dada	0	2023	\\N	101",
 	})
 	dbPath := dataset.DBPath(dir)
 	if err := dataset.Build(ratings, basics, dbPath, []string{"movie"}); err != nil {
@@ -129,6 +139,74 @@ func TestSearchYearUnknownPrefersProminence(t *testing.T) {
 	}
 	if len(body.Results) == 0 || body.Results[0]["imdbId"] != "tt33764258" {
 		t.Fatalf("prominence ordering failed: %v", body.Results)
+	}
+}
+
+func TestSearchExactNameYearDriftFindsRenamedTitle(t *testing.T) {
+	// Cinemark shows "Mayan" (2026); IMDb lists it as "Mayan: Chapter 1".
+	// The bare-name exact match belongs to an unrelated 2024 film and must
+	// NOT short-circuit the search out of finding the real 2026 title.
+	h := newTestServer(t)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/search?q=Mayan&y=2026", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) == 0 || body.Results[0]["imdbId"] != "tt40919730" {
+		t.Fatalf("year-aware fallback failed: %v", body.Results)
+	}
+	if got := body.Results[0]["rating"].(float64); got != 7.3 {
+		t.Errorf("rating = %v, want 7.3", got)
+	}
+}
+
+func TestSearchOutOfWindowExactStillReturned(t *testing.T) {
+	// Expected year far from every candidate (e.g. Cinemark release date
+	// skewed): the same-name exact match must still come back rather than
+	// an empty result set.
+	h := newTestServer(t)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/search?q=Mayan&y=2020", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) == 0 {
+		t.Fatal("out-of-window exact match was dropped; want at least one result")
+	}
+	if body.Results[0]["imdbId"] != "tt15310694" {
+		t.Errorf("first result = %v, want the nearest same-name title tt15310694", body.Results[0]["imdbId"])
+	}
+}
+
+func TestSearchYearUnknownPrefersVotesNotRating(t *testing.T) {
+	// "Dada" with no y: an obscure 2024 same-name title with 13 votes at
+	// 8.2 must not outrank the widely-voted entry the cinema is showing.
+	h := newTestServer(t)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/search?q=Dada", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) == 0 || body.Results[0]["imdbId"] != "tt25405130" {
+		t.Fatalf("vote-count prominence ordering failed: %v", body.Results)
 	}
 }
 
